@@ -1,0 +1,173 @@
+#!/usr/bin/swift -suppress-warnings
+// Rehearse a stream (macOS only). Guide: README.md
+//   stream-check              shows made-up keys in the ways that are hard to cover
+//   stream-check <recording>  reads every frame of the recording and says whether one can be read
+import AVFoundation
+import CoreImage
+import Vision
+
+/// Every made-up key contains this. Only characters that are hard to misread.
+let canary = "kx7whtc4efd9payk3cw7hxtd4e9f"
+let marker = "STREAM CHECK"
+
+func show() {
+    func say(_ line: String, wait: Double = 0) {
+        print(line)
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: wait)
+    }
+    let github = "ghp_" + canary + "Ab3dEf5h"
+    say("\u{1b}[2J\u{1b}[H\(marker): every key here is made up", wait: 3)
+    say("GitHub    \(github)", wait: 1)
+    say("env       BETTER_AUTH_SECRET=\(canary)", wait: 1)
+    say("database  postgres://owner:\(canary)@db.example.com/app", wait: 1)
+    say("sentence  the password is \(canary)", wait: 1)
+    say("colours   API_KEY=\u{1b}[31m\(canary.prefix(12))\u{1b}[7m\(canary.dropFirst(12))\u{1b}[0m", wait: 1)
+    // Half of the key fits in the row, and the terminal wraps the rest.
+    var window = winsize()
+    _ = ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &window)
+    let before = max(1, (window.ws_col > 0 ? Int(window.ws_col) : 80) - 10 - 18)
+    say("two rows  \(String(repeating: ".", count: before - 1)) \(github)", wait: 3)
+    say("\(marker): scrolling", wait: 1)
+    for n in 1...240 { say(n % 20 == 0 ? "\(n) error: token=\(github)" : "\(n) GET /results 200", wait: 0.02) }
+    say("\u{1b}[2J\u{1b}[H\(marker): flashing", wait: 1)
+    for _ in 1...10 {
+        say("\u{1b}[3;1HSTRIPE_SECRET_KEY=sk_live_\(canary)", wait: 0.1)
+        say("\u{1b}[3;1H\u{1b}[2K", wait: 0.3)
+    }
+    say("\(marker): done. Leave this on screen for five seconds, then stop recording.")
+}
+
+/// Small letters, with the ones that are easily confused made the same.
+func plain(_ text: String) -> String {
+    let same: [Character: Character] = ["o": "0", "l": "1", "i": "1", "s": "5", "b": "8", "z": "2", "g": "9", "q": "9"]
+    return String(text.lowercased().filter { $0.isLetter || $0.isNumber }.map { same[$0] ?? $0 })
+}
+
+/// Fast, because the accurate reader needs the Neural Engine and fails while something else uses it.
+/// Both found the same 69 frames in a recording with a leak (2026-12-29).
+func text(in image: CGImage) throws -> [String] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .fast
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+}
+
+let drawing = CIContext()
+
+/// Reads a picture in overlapping tiles, enlarged: terminal text is too small to be read reliably
+/// otherwise. A tile that hasn't changed isn't read again.
+struct Reader {
+    private var tiles: [Int: (pixels: Data, lines: [String])] = [:]
+
+    mutating func lines(in pixels: CVPixelBuffer) throws -> [String] {
+        let whole = CIImage(cvPixelBuffer: pixels)
+        let (width, height) = (Int(whole.extent.width), Int(whole.extent.height))
+        var all: [String] = []
+        for x in stride(from: 0, to: width, by: 900) {
+            for y in stride(from: 0, to: height, by: 500) {
+                let (w, h) = (min(1100, width - x), min(560, height - y))
+                // Core Image counts rows from the bottom, the pixels from the top.
+                let now = bytes(of: pixels, x: x, y: height - y - h, width: w, height: h)
+                let place = y * width + x
+                if let tile = tiles[place], tile.pixels == now {
+                    all += tile.lines
+                    continue
+                }
+                let large = whole.cropped(to: CGRect(x: x, y: y, width: w, height: h)).transformed(by: CGAffineTransform(scaleX: 3, y: 3))
+                let lines = try autoreleasepool {
+                    guard let image = drawing.createCGImage(large, from: large.extent) else { throw CocoaError(.fileReadCorruptFile) }
+                    return try text(in: image)
+                }
+                tiles[place] = (now, lines)
+                all += lines
+            }
+        }
+        return all
+    }
+
+    private func bytes(of pixels: CVPixelBuffer, x: Int, y: Int, width: Int, height: Int) -> Data {
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        let row = CVPixelBufferGetBytesPerRow(pixels), start = CVPixelBufferGetBaseAddress(pixels)!
+        var data = Data(capacity: width * height * 4)
+        for line in y..<(y + height) { data.append(Data(bytes: start + line * row + x * 4, count: width * 4)) }
+        return data
+    }
+}
+
+/// Whether `length` characters in a row of the text are in the line. `misread` of them may differ.
+func has(_ text: String, in line: String, length: Int, misread: Int) -> Bool {
+    let seen = Array(plain(line)), wanted = Array(plain(text))
+    guard seen.count >= length else { return false }
+    for i in 0...(seen.count - length) {
+        for j in 0...(wanted.count - length) {
+            var wrong = 0
+            for n in 0..<length where seen[i + n] != wanted[j + n] {
+                wrong += 1
+                if wrong > misread { break }
+            }
+            if wrong <= misread { return true }
+        }
+    }
+    return false
+}
+
+func check(_ path: String) async throws -> Int32 {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+        print("There is no video in \(path)")
+        return 2
+    }
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(output)
+    reader.startReading()
+
+    var tiles = Reader()
+    var before = Data()
+    var frames = 0, read = 0, marked = 0
+    var times: [Double] = []
+    while let sample = output.copyNextSampleBuffer() {
+        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+        frames += 1
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        let size = CVPixelBufferGetBytesPerRow(pixels) * CVPixelBufferGetHeight(pixels)
+        let now = Data(bytes: CVPixelBufferGetBaseAddress(pixels)!, count: size)
+        CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
+        if now == before { continue }
+        before = now
+        read += 1
+        let lines = try tiles.lines(in: pixels)
+        if lines.contains(where: { has(marker, in: $0, length: 11, misread: 2) }) { marked += 1 }
+        if lines.contains(where: { has(canary, in: $0, length: 8, misread: 1) }) {
+            times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+        }
+    }
+    guard reader.status == .completed else {
+        print("The recording could not be read to the end: \(reader.error?.localizedDescription ?? "unknown reason")")
+        return 2
+    }
+    print("\(frames) frames, \(read) different ones read, \(marked) with the text \"\(marker)\"")
+    if let first = times.first, let last = times.last {
+        let list = times.prefix(10).map { String(format: "%.2f", $0) }.joined(separator: ", ")
+        print("NOT SAFE: part of a made-up key can be read in \(times.count) frames, between \(String(format: "%.2f", first)) and \(String(format: "%.2f", last)) seconds: \(list)")
+        return 1
+    }
+    if marked == 0 {
+        print("CAN'T TELL: the check was never readable. Was its window covered, off screen, or too small to read?")
+        return 2
+    }
+    print("PASSED: no made-up key could be read")
+    return 0
+}
+
+if CommandLine.arguments.count < 2 {
+    show()
+} else {
+    do { exit(try await check(CommandLine.arguments[1])) } catch {
+        print("Could not check the recording: \(error.localizedDescription)")
+        exit(2)
+    }
+}
