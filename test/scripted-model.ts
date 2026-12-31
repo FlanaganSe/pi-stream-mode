@@ -1,6 +1,6 @@
 /**
  * A Pi extension with a made-up model for pi.test.ts: it runs a script, then repeats what it printed. What is in
- * private.txt nobody could recognise. It is only in a command, in output and in a background message.
+ * private.txt nobody could recognise. It is only in a command, in output, in a background message and in the footer.
  */
 import { readFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
@@ -18,7 +18,8 @@ export default function (pi: ExtensionAPI) {
 	]);
 	pi.registerProvider(script.provider);
 	// Slow, like some extensions: after /reload Pi draws the conversation while it waits.
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		ctx.ui.setFooter(() => ({ render: () => [`~/${words} (main)`], invalidate() {} }));
 		await new Promise((done) => setTimeout(done, 400));
 		await pi.sendMessage({ customType: "background", content: `login ${words}`, display: true });
 	});

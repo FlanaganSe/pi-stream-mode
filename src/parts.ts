@@ -60,5 +60,15 @@ export function hideParts(isOn: () => boolean): string[] {
 	change("SettingsManager", "getExternalEditorCommand", (original) => function () {
 		return isOn() ? "true" : original.call(this);
 	});
+
+	// A footer from another extension, which usually has the folder and branch too.
+	change("InteractiveMode", "setExtensionFooter", (original) => function (factory?: (...args: unknown[]) => any) {
+		return original.call(this, factory && ((...args: unknown[]) => {
+			const footer = factory(...args);
+			const render = footer.render;
+			footer.render = (width: number) => (isOn() ? [] : render.call(footer, width));
+			return footer;
+		}));
+	});
 	return [...missing];
 }
