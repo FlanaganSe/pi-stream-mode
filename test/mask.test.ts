@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSensitiveCommand, isSensitivePath, Masker } from "../src/mask.ts";
+import { hideParts } from "../src/parts.ts";
 
 const random = (length: number) =>
 	[...crypto.getRandomValues(new Uint8Array(length))]
@@ -118,6 +119,7 @@ const updateMarkdownTransformerRegistration = 1;
 input tokens: 2100, key: value, Basic usage of the API
 sk-learn, npm_config_cache, re_render
 --- a//var/folders/zz/a1b2c3d4e5f6g7h8j9k0m1n2p3q4r5/T/x.ts
+error code 1234, VS Code 2026, port 3000 ok, exp: 3600, 10.0.0.4, pi-coding-agent@1.12.0, 2026-12-30, ES2022, 100 200 300 ms
 password: z.string().min(8), SENTRY_AUTH_TOKEN is not set, OAuth2PasswordBearer, arn:aws:lambda:us-east-1:123456789012:function:my-api`.replace("--- a/", "");
 	expect(new Masker().text(text)).toBe(text);
 	expect(new Masker().terminal(text)).toBe(text);
@@ -200,11 +202,27 @@ test("long rows don't stall the terminal", () => {
 	expect(performance.now() - started).toBeLessThan(1500);
 });
 
-test("commands that can print what nobody would recognise are known", () => {
-	for (const command of ["cat .env", "cd app && cat .env.local", "env | sort", "printenv", "fnox list", "gh auth token", "security find-generic-password", "psql -c 'select 1'", "cat ~/Library/x.ini", "cat /home/sam/Documents/x.txt", "cat ~/.ssh/config", "aws ssm get-parameter --name /p --with-decryption", "kubectl config view --raw"])
-		expect(isSensitiveCommand(command)).toBe(true);
-	for (const command of ["bun test", "git diff", "env NODE_ENV=test bun test", "rg tokenize src", "rg 'process.env.NODE_ENV' src", "bun test src/token.test.ts", "cat src/environment.ts", "ls src/auth", "set -e; bun run build"])
-		expect(isSensitiveCommand(command)).toBe(false);
+test("commands that carry a password or a query are known, and others are shown", () => {
+	for (const command of ["mysql -pTulip shop", "psql -c \"select * from users\"", "sshpass -p x ssh a", "docker login -p x", "DB_PW=x ./run", "gh secret set NAME --body x", "curl -u me:x https://a.example", "bunx wrangler d1 execute shop"]) expect([command, isSensitiveCommand(command)]).toEqual([command, true]);
+	for (const command of ["bun test src/password-reset.test.ts", "git commit -m 'Add password reset'", "cat .env", "ls ~/Documents", "fnox list", "curl https://a.example"]) expect([command, isSensitiveCommand(command)]).toEqual([command, false]);
+});
+
+test("card, bank, phone, social security and code numbers are covered, also while they are being written", () => {
+	const digits = (length: number) => [...crypto.getRandomValues(new Uint8Array(length))].map((n) => n % 10).join("");
+	for (let round = 0; round < 50; round++) {
+		const start = `4${digits(14)}`;
+		// The last digit is the one that makes the Luhn sum end in 0.
+		const sum = [...start].reduce((total, char, i) => total + (i % 2 ? +char : +char > 4 ? +char * 2 - 9 : +char * 2), 0);
+		const card = `${start}${(10 - (sum % 10)) % 10}`.replace(/(\d{4})(?=\d)/g, "$1 ");
+		expect(new Masker().text(`card ${card} ok`)).toBe(`card ${card.replace(/\d/g, "•")} ok`);
+		for (let length = 11; length <= card.length; length++) expect(new Masker().text(card.slice(0, length).trim())).not.toMatch(/\d/);
+	}
+	const seen = (text: string) => new Masker().text(text);
+	expect(seen("IBAN GB82 WEST 1234 5698 7654 32 ok")).toBe("IBAN •••• •••• •••• •••• •••• •• ok");
+	expect(seen("call (415) 555-0134 or +44 20 7946 0958 now")).not.toMatch(/\d/);
+	expect(seen("SSN 219-09-9999, sign-in code 482913, your PIN is 4821 today")).not.toMatch(/\d/);
+	expect(seen("from 203.0.113.9 to 192.168.1.4")).toBe("from ••••••••••• to 192.168.1.4");
+	expect(seen("mail jane.doe@acme")).toBe("mail •••••••••••••");
 });
 
 // The extension itself, with Pi's side made up.
@@ -220,7 +238,7 @@ async function load() {
 	let markdown: any;
 	extension({
 		on: (name: string, handler: any) => (handlers[name] = handler),
-		registerMarkdownTransformer: (transform: any) => (markdown = transform),
+		registerMarkdownTransformer: (transform: any) => (markdown = (text: string, messageType = "assistant") => transform(text, { messageType })),
 		registerToolRenderer: (r: any) => (resolver = r),
 		registerCommand() {},
 	} as any);
@@ -230,7 +248,7 @@ const base = { renderCall: (args: any) => ({ render: () => [JSON.stringify(args)
 const draw = (component: any) => component.render(200).join("\n");
 const result = { content: [{ type: "text", text: "plain words nobody could recognise as private" }] };
 
-test("on: commands and output show with secrets covered; sensitive ones, other tools and env files stay hidden", async () => {
+test("on: commands and edits show with secrets covered; output, sensitive commands and env files stay hidden", async () => {
 	writeFileSync(file, "");
 	const { resolver, handlers } = await load();
 	const bash = resolver("bash", () => base);
@@ -242,10 +260,9 @@ test("on: commands and output show with secrets covered; sensitive ones, other t
 
 	const output = (text: string, command = "./run", isPartial = false) =>
 		draw(bash.renderResult({ content: [{ type: "text", text }] }, { isPartial }, {}, { args: { command }, argsComplete: true }));
-	expect(output(`2 pass\nkey ${key}`)).toBe(`2 pass\nkey ${dots(40)}`);
-	expect(output("2 pass\nTulip-Har", "./run", true)).toBe("2 pass\n");
-	expect(output("PASS Tulip-Harbor-42\n", "cat .env")).toBe("done · 1 line hidden");
-	expect(output("Tulip", "cat .env", true)).toBe("running · output hidden");
+	expect(output(`2 pass\nkey ${key}`)).toBe("done · 2 lines hidden");
+	expect(output("2 pass\nTulip-Har", "./run", true)).toBe("running · output hidden");
+	expect(call("mysql -pTulip shop")).toBe("$ command hidden");
 
 	// Reopened after /reload: nothing was learned from the event, only drawn.
 	const reopened = await load();
@@ -253,11 +270,18 @@ test("on: commands and output show with secrets covered; sensitive ones, other t
 	expect(draw(reopened.resolver("read", () => base).renderResult({ content: [{ type: "text", text: `PASSWORD=${secret}` }] }, {}, {}, { args: { path: "notes.txt" } }))).toBe("done · 1 line hidden");
 	expect(reopened.markdown(`login with ${secret} today`)).toBe(`login with ${dots(15)} today`);
 
+	expect(reopened.markdown("the password is tulip", "assistant-thinking")).toBe("thinking · hidden");
+
 	const edit = resolver("edit", () => base);
 	const drawn = (path: string, argsComplete = true) => draw(edit.renderCall({ path, newText: "visible" }, {}, { args: { path }, argsComplete }));
 	expect(drawn("src/a.ts")).toContain("visible");
 	expect(drawn(".env.local")).toBe("edit · .env.local");
 	expect(drawn("src/a.ts", false)).toBe("edit");
+	// The diff has rows from the file, and Pi wraps them after this.
+	const card = "4111 1111 1111 1111";
+	const line = { text: `+ card ${card}`, setText: (text: string) => (line.text = text) };
+	resolver("edit", () => ({ renderCall: () => ({ children: [line], render: () => [] }) })).renderCall({ path: "a.ts" }, {}, { args: { path: "a.ts" }, argsComplete: true });
+	expect(line.text).toBe(`+ card ${card.replace(/\d/g, "•")}`);
 	// A tool Pi has no renderer for would otherwise be drawn in full.
 	expect(draw(resolver("mcp__x__y", () => undefined).renderResult(result, {}, {}, { args: {} }))).toBe("done · 1 line hidden");
 
@@ -265,6 +289,31 @@ test("on: commands and output show with secrets covered; sensitive ones, other t
 	handlers.before_agent_start!(event);
 	expect(event.systemPromptOptions.sections["stream-mode"]).toContain("broadcast live");
 	expect(handlers.user_bash!({}).result.output).toContain("Not run");
+});
+
+test("Pi has every part that is hidden, and a hidden list only takes the keys that close it", async () => {
+	const Pi = await import("@earendil-works/pi-coding-agent");
+	const { SessionSelectorComponent, UserMessageSelectorComponent, initTheme } = Pi;
+	let on = true;
+	expect(hideParts(() => on)).toEqual([]);
+	// A second time, as after /reload.
+	expect(hideParts(() => on)).toEqual([]);
+	for (const name of ["TreeSelectorComponent", "SessionSelectorComponent", "UserMessageSelectorComponent", "LoginDialogComponent", "BashExecutionComponent", "CustomMessageComponent", "FooterComponent"]) {
+		expect((Pi as any)[name].prototype.render.call(null, 80).join("")).toMatch(/hidden|^$/);
+	}
+	initTheme();
+	let picked = 0;
+	const messages = new UserMessageSelectorComponent([{ id: "1", text: "first" }], () => picked++, () => {}).getMessageList();
+	messages.handleInput("\r");
+	expect(picked).toBe(0);
+	// Without a list to act on, a key that gets through throws.
+	const press = (key: string) => () => SessionSelectorComponent.prototype.handleInput.call(null as any, key);
+	for (const key of ["\x04", "\r", "a", "\x1b[100;5u", "\x1b[27;5;100~"]) expect(press(key)).not.toThrow();
+	for (const key of ["\x1b", "\x03", "\x1b[27u", "\x1b[99;5u"]) expect(press(key)).toThrow();
+	on = false;
+	expect(press("a")).toThrow();
+	messages.handleInput("\r");
+	expect(picked).toBe(1);
 });
 
 test("off: everything is Pi's own", async () => {
@@ -276,4 +325,11 @@ test("off: everything is Pi's own", async () => {
 	const event = { systemPromptOptions: { sections: {} } };
 	handlers.before_agent_start!(event);
 	expect(event.systemPromptOptions.sections).toEqual({});
+});
+
+test("values that are ordinary words, such as a default password, stay readable, and env values are never forgotten", () => {
+	const masker = new Masker();
+	masker.learnEnv("DB_PASSWORD=postgres\nADMIN_PASSWORD=tulip-harbor\n");
+	for (let i = 0; i < 2500; i++) masker.remember(random(24));
+	expect(masker.text("postgres, login with tulip-harbor")).toBe(`postgres, login with ${dots(12)}`);
 });

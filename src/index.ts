@@ -3,8 +3,9 @@
  * what is drawn changes. Guide: README.md.
  *
  * - One switch for every open Pi: a file, so a new session starts protected too.
- * - Shell commands with their last lines of output, edits and new files show as Pi normally draws them,
- *   with secrets covered. Everything that could hold a secret nobody can recognise shows as one line.
+ * - Commands, edits, new files and replies show as Pi normally draws them, with secrets covered. Thinking and the
+ *   output of every tool show as one line, because nothing recognises a name or a password made of words.
+ * - Parts of Pi that show other sessions or folder names are hidden: parts.ts.
  * - Everything Pi writes to the terminal is then searched once more. If that fails, nothing is written.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -12,15 +13,18 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isSensitiveCommand, isSensitivePath, Masker } from "./mask.ts";
+import { hideParts } from "./parts.ts";
 
 const SWITCH =
 	process.env.PI_STREAM_SWITCH ??
 	join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "pi-stream-mode", "on");
 
 export const AGENT_NOTE =
-	"The user's screen is being broadcast live. Refer to secrets by name; never put their values in replies, commands, file names or code.";
+	"The user's screen is being broadcast live. Never write out secrets, passwords, one-time codes, card or bank details, or personal or customer data: not in replies, commands, file names or code. Refer to them by name or describe them, such as 'the customer in order 81'.";
 
 const COMMAND_LINES = 4;
+/** Leaves fullscreen, clears the terminal with its history, and goes back, in one update of the screen. */
+const CLEAR_BEHIND = "\x1b[?2026h\x1b[?1049l\x1b[2J\x1b[3J\x1b[H\x1b[?1049h\x1b[?2026l";
 
 function switchedOn(): boolean {
 	try {
@@ -39,16 +43,27 @@ class Row {
 	invalidate() {}
 }
 
-/** The env files of the project: this folder and those above it, up to the repository's root. */
+const MAX_FOLDERS = 1000;
+const ENV_FILE = /^(?:\.(?:env|dev\.vars)(?:rc|\.|$)|[\w-]+\.env$)/;
+
+/** The env files of the project: in this folder, the ones above it up to the repository's root, and three below. */
 function envFiles(cwd: string): string[] {
 	const files: string[] = [];
-	for (let dir = cwd; ; dir = dirname(dir)) {
+	let folders = 0;
+	const look = (dir: string, depth: number) => {
+		if (++folders > MAX_FOLDERS) return;
 		try {
-			for (const name of readdirSync(dir)) {
-				if (/^\.(?:env|dev\.vars)(?:\.|$)/.test(name) && !/example|sample/.test(name)) files.push(join(dir, name));
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				if (entry.isDirectory()) {
+					if (depth > 0 && !/^(?:node_modules|dist|build|\..*)$/.test(entry.name)) look(join(dir, entry.name), depth - 1);
+				} else if (ENV_FILE.test(entry.name) && !/example|sample/.test(entry.name)) files.push(join(dir, entry.name));
 			}
 		} catch {}
-		if (existsSync(join(dir, ".git")) || dir === homedir() || dir === dirname(dir)) return files;
+	};
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		const root = existsSync(join(dir, ".git"));
+		look(dir, root ? 3 : 0);
+		if (root || dir === homedir() || dir === dirname(dir)) return files;
 	}
 }
 
@@ -79,7 +94,7 @@ const textOf = (result: any): string =>
 export default function (pi: ExtensionAPI) {
 	const masker = new Masker();
 	let on = switchedOn();
-	let tui: { invalidate(): void; requestRender(force?: boolean): void } | undefined;
+	let tui: { mode?: string; invalidate(): void; requestRender(force?: boolean): void } | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	/** Covers the secrets in a text, and remembers them for wherever they show up next. */
@@ -91,7 +106,8 @@ export default function (pi: ExtensionAPI) {
 	function learnProject(cwd: string) {
 		for (const file of envFiles(cwd)) {
 			try {
-				masker.learnEnv(readFileSync(file, "utf8"));
+				// Some secret managers make it a pipe, and reading that could wait for ever.
+				if (statSync(file).isFile()) masker.learnEnv(readFileSync(file, "utf8"));
 			} catch {}
 		}
 		for (const [name, value] of Object.entries(process.env)) {
@@ -101,19 +117,17 @@ export default function (pi: ExtensionAPI) {
 
 	function show(ctx: ExtensionContext) {
 		if (on) learnProject(ctx.cwd);
+		if (on && missing.length) ctx.ui.notify(`Don't stream: stream mode can't hide ${missing.join(", ")} in this version of Pi.`, "error");
 		ctx.ui.setWidget(
 			"stream-mode",
 			on
 				? (ui, theme) => {
 						tui = ui;
-						const row = new Row("● STREAM MODE · secrets are covered · /stream off");
+						const row = new Row("● STREAM MODE · output hidden, keys covered · /stream off");
 						return { render: (width: number) => row.render(width).map((line) => theme.fg("error", line)), invalidate() {} };
 					}
 				: undefined,
 		);
-		// Draw everything again, so what was already on screen follows the switch too.
-		tui?.invalidate();
-		tui?.requestRender(true);
 	}
 
 	function follow(ctx: ExtensionContext) {
@@ -121,9 +135,17 @@ export default function (pi: ExtensionAPI) {
 		if (now === on) return;
 		on = now;
 		show(ctx);
+		// Behind fullscreen is the shell's screen, which shows again when Pi quits. It can hold the conversation,
+		// uncovered: Ctrl+G copies it there.
+		if (on && tui && tui.mode !== "regular") process.stdout.write(CLEAR_BEHIND);
+		// Draw everything again, so what was already on screen follows the switch too.
+		tui?.invalidate();
+		tui?.requestRender(true);
 	}
 
-	// Straight away, because Pi draws before the session starts. Not for a subagent, whose output is data.
+	const missing = hideParts(() => on);
+	// Straight away, because Pi draws before the session starts, also after /reload. Not for a subagent, whose output
+	// is data.
 	if (process.stdout.isTTY) {
 		filterTerminal((data) => {
 			if (!on) return data;
@@ -133,6 +155,7 @@ export default function (pi: ExtensionAPI) {
 				return "";
 			}
 		});
+		if (on) learnProject(process.cwd());
 	}
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
@@ -170,10 +193,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerMarkdownTransformer(
-		(markdown) => {
+		(markdown, { messageType }) => {
 			if (!on) return markdown;
 			try {
-				return cover(markdown);
+				const covered = cover(markdown);
+				// Agents keep to the note above in what they write, but not in what they think.
+				return messageType === "assistant-thinking" ? "thinking · hidden" : covered;
 			} catch {
 				return "(hidden)";
 			}
@@ -191,15 +216,30 @@ export default function (pi: ExtensionAPI) {
 		};
 		// Pi's own renderers reuse their last component. Never hand them one of ours.
 		const clean = (context: any) => (context?.lastComponent && ours.has(context.lastComponent) ? { ...context, lastComponent: undefined } : context);
-		// Until the arguments are complete, the file or command may still turn out to be a sensitive one.
-		const showsChange = ({ args, argsComplete }: any) =>
-			(name === "edit" || name === "write") && argsComplete === true && pathOf(args) !== "" && !isSensitivePath(pathOf(args));
-		const showsCommand = ({ args, argsComplete }: any) => name === "bash" && argsComplete === true && commandOf(args) !== "";
+		// Until the arguments are complete, the file or command may still turn out to be a sensitive one. For a call from
+		// before /reload, Pi only says that it isn't partial.
+		const isComplete = ({ argsComplete, isPartial }: any) => argsComplete === true || isPartial === false;
+		const showsChange = ({ args, ...context }: any) =>
+			(name === "edit" || name === "write") && isComplete(context) && pathOf(args) !== "" && !isSensitivePath(pathOf(args));
+		const showsCommand = ({ args, ...context }: any) => name === "bash" && isComplete(context) && commandOf(args) !== "";
+
+		/** Before Pi wraps them: a card number over two rows is no longer one number. */
+		const coverRows = (component: any) => {
+			for (const child of component?.children ?? []) {
+				if (typeof child.text === "string" && typeof child.setText === "function") child.setText(masker.terminal(child.text));
+			}
+			return component;
+		};
 
 		function drawCall(args: any, theme: any, context: any) {
 			if (base?.renderCall && showsChange(context)) {
 				masker.learn([args.content, args.oldText, args.newText, ...(args.edits ?? []).flatMap((edit: any) => [edit.oldText, edit.newText])].filter(Boolean).join("\n"));
-				return base.renderCall(args, theme, clean(context));
+				const shown = name === "write" ? { ...args, content: masker.text(String(args.content ?? "")) } : args;
+				return coverRows(base.renderCall(shown, theme, clean(context)));
+			}
+			if (showsCommand(context) && isSensitiveCommand(commandOf(args))) {
+				masker.learn(commandOf(args));
+				return row("$ command hidden");
 			}
 			if (base?.renderCall && showsCommand(context)) {
 				const lines = cover(commandOf(args)).split("\n");
@@ -207,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 				const command = more > 1 ? [...lines.slice(0, COMMAND_LINES), `… ${more} more lines`].join("\n") : lines.join("\n");
 				return base.renderCall({ ...args, command }, theme, clean(context));
 			}
-			const path = context.argsComplete ? pathOf(args) : "";
+			const path = isComplete(context) ? pathOf(args) : "";
 			return row(path ? `${name} · ${masker.text(path)}` : name);
 		}
 
@@ -215,11 +255,10 @@ export default function (pi: ExtensionAPI) {
 			// Also when it stays hidden: after a reload this is the only place where Pi hands it over again.
 			const text = textOf(result);
 			masker.learn(text);
-			if (base?.renderResult && showsChange(context)) return base.renderResult(result, options, theme, clean(context));
-			if (base?.renderResult && showsCommand(context) && !isSensitiveCommand(commandOf(context.args))) {
-				// A row that is still being printed may hold half a key.
-				const whole = options.isPartial ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
-				return base.renderResult({ ...result, content: [{ type: "text", text: masker.text(whole) }] }, options, theme, clean(context));
+			if (base?.renderResult && showsChange(context)) {
+				const drawn = base.renderResult(result, options, theme, clean(context));
+				coverRows(context.state?.callComponent);
+				return coverRows(drawn);
 			}
 			if (options.isPartial) return row("running · output hidden");
 			const lines = text === "" ? 0 : text.trimEnd().split("\n").length;
@@ -253,7 +292,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("stream", {
-		description: "Cover secrets in every open Pi while you stream. /stream off to stop",
+		description: "Hide output and cover secrets in every open Pi while you stream. /stream off to stop",
 		handler: async (args, ctx) => {
 			if (args.trim() === "off") {
 				rmSync(SWITCH, { force: true });
