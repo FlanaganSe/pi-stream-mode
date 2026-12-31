@@ -2,11 +2,12 @@
 
 `README.md` is the guide for users, and says what is and isn't covered. Keep it true.
 
-- `src/mask.ts` finds secrets in text. `src/index.ts` decides what Pi draws. Two layers: each tool's drawing
-  is covered first, then everything Pi writes to the terminal is searched again.
+- `src/index.ts` decides what Pi draws, `src/parts.ts` hides parts of Pi that have no setting for it, and
+  `src/mask.ts` finds keys and numbers in what is left. Everything written to the terminal is searched again.
 - `bun run check` before you finish. `test/pi.test.ts` runs the Pi pinned in `package.json`; with
   `PI_BIN="$(which pi)"` it runs the installed one, which is how to check a Pi update.
 - Made-up keys only. Never test on real ones, and never print OBS's config: it can hold a stream key.
+- For a new protection, break it on purpose and see a test fail.
 - For a release, raise `version` and add to `CHANGELOG.md`: Pi shows it to users after an update.
 
 ## Decisions
@@ -18,3 +19,5 @@
   tenth of a second.
 - OBS can't drop its delay over obs-websocket (obsproject/obs-websocket#1309), so the advice is to kill OBS. The
   delay is held in OBS's memory (`libobs/obs-output-delay.c`), so it is gone with the process.
+- 2026-12-30: hide by place, not by content. Don't answer a leaked name or address with a new pattern:
+  `docs/research-2026-12-30.md` has the measurements and the alternatives.
