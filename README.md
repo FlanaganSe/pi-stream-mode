@@ -39,14 +39,14 @@ This only changes what is drawn on your screen. Secrets still go to the model an
 Before you go live, look for the red **● STREAM MODE** line in each Pi. If one doesn't show it, type `/reload` there.
 
 While stream mode is on, `!` commands and the external editor (Ctrl+G) don't run, and agents are told that the screen is
-public. `/stream` also clears the terminal's history above Pi, in every open Pi, because it would show again when Pi
-quits.
+public. `/stream` also clears the terminal's history above Pi, in every open Pi, because that can hold the conversation
+as it was before. To `/export` a session, turn stream mode off first, or the file may miss output.
 
 ## What viewers see
 
 | Shown, with keys as dots | One line only, such as `done · 42 lines hidden` | Not at all |
 | --- | --- | --- |
-| Replies | The output of commands and every other tool | The folder, branch and session name |
+| Replies | The output of commands and every other tool | Pi's footer and window title, with the folder, branch and session name |
 | Commands | Commands that query a database or carry a password | Pictures |
 | Edits and new files | Thinking, and messages from other extensions | |
 | | `.env*`, key files and the like, also when edited | |
@@ -69,6 +69,8 @@ random-looking strings of 16 characters or more. Commit hashes and ids look the 
   and fewer than 1 in 100 at 32.
 - **What was already on screen**, for up to half a second after `/stream`. Turn it on before you go live.
 - **What other extensions draw** in their own widgets.
+- **Folder and session names in other places**: the `[Context]` list when Pi starts, the question whether to trust a
+  folder, `/trust`, `/session` and `/name`. `"quietStartup": true` in Pi's settings removes the first.
 - **Anything outside Pi**: other terminal tabs, the browser, notifications.
 
 ## Streaming safely

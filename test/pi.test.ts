@@ -49,7 +49,7 @@ const steps: [keys: string[], shows?: string][] = [
 	[["\r", escape]],
 	// The editor, here `cat`, prints what is typed without this extension.
 	[[`ghp_${secrets.github}`, "\x07", "\x15"]],
-	[["/reload", "\r"], "STREAM MODE"],
+	[["/reload", "\r"], "$ cat .env"],
 ];
 
 /** Runs Pi once, with stream mode on, off, or switched on after the last reply. Returns the secrets of which 8 characters could be read, and the ordinary text that was. */
@@ -71,6 +71,7 @@ async function run(on: boolean | "later", cols: number) {
 	if (on === true) writeFileSync(file, "");
 
 	const screen = new headless.Terminal({ cols, rows: 45, allowProposedApi: true, scrollback: 2000 });
+	screen.write("earlier in the shell\r\n");
 	const readable = new Set<string>();
 	const seen = new Set<string>();
 	const shown = () => {
@@ -105,6 +106,8 @@ async function run(on: boolean | "later", cols: number) {
 	while (Date.now() < end && !seen.has("ALL DONE")) await Bun.sleep(50);
 	await Bun.sleep(300);
 	await pending;
+	// Starting Pi leaves the terminal's history alone. Pi's own Ctrl+G, below, clears it.
+	const history = screen.buffer.normal.getLine(0)?.translateToString(true) === "earlier in the shell";
 	const visible = () => {
 		const { active } = screen.buffer;
 		return Array.from({ length: screen.rows }, (_, row) => active.getLine(active.baseY + row)?.translateToString(true)).join("\n");
@@ -135,16 +138,17 @@ async function run(on: boolean | "later", cols: number) {
 	await Bun.sleep(300);
 	await pending;
 	terminal.close();
-	return { readable: [...readable].sort(), seen: ordinary.filter((text) => seen.has(text)), missed, sessions };
+	return { history, readable: [...readable].sort(), seen: ordinary.filter((text) => seen.has(text)), missed, sessions };
 }
 
 for (const cols of [80, 120]) {
 	test(`${cols} columns: no secret can be read at any moment, and the rest can`, async () => {
-		const { readable, seen, missed, sessions } = await run(true, cols);
+		const { readable, seen, missed, sessions, history } = await run(true, cols);
 		expect(readable).toEqual([]);
 		expect(seen).toEqual(ordinary);
 		expect(missed).toEqual([]);
 		expect(sessions).toBe(1);
+		expect(history).toBe(true);
 	}, 60_000);
 }
 

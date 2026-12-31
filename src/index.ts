@@ -128,12 +128,6 @@ export default function (pi: ExtensionAPI) {
 					}
 				: undefined,
 		);
-		// Behind fullscreen is the shell's screen, which shows again when Pi quits. It can hold the conversation,
-		// uncovered: Ctrl+G copies it there.
-		if (on && tui && tui.mode !== "regular") process.stdout.write(CLEAR_BEHIND);
-		// Draw everything again, so what was already on screen follows the switch too.
-		tui?.invalidate();
-		tui?.requestRender(true);
 	}
 
 	function follow(ctx: ExtensionContext) {
@@ -141,6 +135,12 @@ export default function (pi: ExtensionAPI) {
 		if (now === on) return;
 		on = now;
 		show(ctx);
+		// Behind fullscreen is the shell's screen, which shows again when Pi quits. It can hold the conversation,
+		// uncovered: Ctrl+G copies it there.
+		if (on && tui && tui.mode !== "regular") process.stdout.write(CLEAR_BEHIND);
+		// Draw everything again, so what was already on screen follows the switch too.
+		tui?.invalidate();
+		tui?.requestRender(true);
 	}
 
 	const missing = hideParts(() => on);
@@ -216,10 +216,12 @@ export default function (pi: ExtensionAPI) {
 		};
 		// Pi's own renderers reuse their last component. Never hand them one of ours.
 		const clean = (context: any) => (context?.lastComponent && ours.has(context.lastComponent) ? { ...context, lastComponent: undefined } : context);
-		// Until the arguments are complete, the file or command may still turn out to be a sensitive one.
-		const showsChange = ({ args, argsComplete }: any) =>
-			(name === "edit" || name === "write") && argsComplete === true && pathOf(args) !== "" && !isSensitivePath(pathOf(args));
-		const showsCommand = ({ args, argsComplete }: any) => name === "bash" && argsComplete === true && commandOf(args) !== "";
+		// Until the arguments are complete, the file or command may still turn out to be a sensitive one. For a call from
+		// before /reload, Pi only says that it isn't partial.
+		const isComplete = ({ argsComplete, isPartial }: any) => argsComplete === true || isPartial === false;
+		const showsChange = ({ args, ...context }: any) =>
+			(name === "edit" || name === "write") && isComplete(context) && pathOf(args) !== "" && !isSensitivePath(pathOf(args));
+		const showsCommand = ({ args, ...context }: any) => name === "bash" && isComplete(context) && commandOf(args) !== "";
 
 		/** Before Pi wraps them: a card number over two rows is no longer one number. */
 		const coverRows = (component: any) => {
@@ -245,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 				const command = more > 1 ? [...lines.slice(0, COMMAND_LINES), `… ${more} more lines`].join("\n") : lines.join("\n");
 				return base.renderCall({ ...args, command }, theme, clean(context));
 			}
-			const path = context.argsComplete ? pathOf(args) : "";
+			const path = isComplete(context) ? pathOf(args) : "";
 			return row(path ? `${name} · ${masker.text(path)}` : name);
 		}
 

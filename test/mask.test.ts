@@ -292,11 +292,15 @@ test("on: commands and edits show with secrets covered; output, sensitive comman
 });
 
 test("Pi has every part that is hidden, and a hidden list only takes the keys that close it", async () => {
-	const { SessionSelectorComponent, UserMessageSelectorComponent, initTheme } = await import("@earendil-works/pi-coding-agent");
+	const Pi = await import("@earendil-works/pi-coding-agent");
+	const { SessionSelectorComponent, UserMessageSelectorComponent, initTheme } = Pi;
 	let on = true;
 	expect(hideParts(() => on)).toEqual([]);
 	// A second time, as after /reload.
 	expect(hideParts(() => on)).toEqual([]);
+	for (const name of ["TreeSelectorComponent", "SessionSelectorComponent", "UserMessageSelectorComponent", "LoginDialogComponent", "BashExecutionComponent", "CustomMessageComponent", "FooterComponent"]) {
+		expect((Pi as any)[name].prototype.render.call(null, 80).join("")).toMatch(/hidden|^$/);
+	}
 	initTheme();
 	let picked = 0;
 	const messages = new UserMessageSelectorComponent([{ id: "1", text: "first" }], () => picked++, () => {}).getMessageList();
